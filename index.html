@@ -127,13 +127,14 @@
             display: flex;
             align-items: flex-start;
             gap: 2em;
+            margin: 0 1em;
         }
 
         .markdown.with-toc > nav {
             position: sticky;
             top: 0;
             flex: 0 0 min(18em, 30%);
-            max-height: 100vh;
+            height: 100vh;
             box-sizing: border-box;
             overflow-y: auto;
             padding: 1em 1em 1em 0;
@@ -149,6 +150,7 @@
         .markdown.with-toc > main {
             flex: 1;
             min-width: 0;
+            padding: 1em 0;
         }
 
         @media (max-width: 50em) {
@@ -158,7 +160,7 @@
 
             .markdown.with-toc > nav {
                 position: static;
-                max-height: none;
+                height: auto;
                 border-right: none;
                 border-bottom: 1px solid rgba(128, 128, 128, 0.4);
             }
