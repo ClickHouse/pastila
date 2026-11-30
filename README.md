@@ -17,6 +17,7 @@ Features:
 - just copy the link from the address bar - it is a permanent link to the data;
 - you can edit already saved data but the new link will be created and the old links remain permanent;
 - you can host Markdown pages - just add `.md` to the URL before the `#` anchor and share it;
+  append `&toc` to the anchor to show a table of contents in a sidebar;
 - you can host compressed content - to decompress on rendering add `.gz` to the URL before the `#` anchor and share it;
 - you can host HTML pages - just add `.html` to the URL before the `#` anchor and share it;
   this is very insecure, see "open redirect";
