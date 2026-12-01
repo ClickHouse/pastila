@@ -147,6 +147,28 @@
             overflow-wrap: anywhere;
         }
 
+        .markdown.with-toc > nav button {
+            display: block;
+            margin: 0 0 0.5em 0;
+            padding: 0;
+            border: none;
+            background: none;
+            color: inherit;
+            font-size: 1.25em;
+            cursor: pointer;
+        }
+
+        /* More specific than the rules for the shown state, including the ones for narrow screens. */
+        .markdown.with-toc.toc-hidden > nav {
+            flex-basis: auto;
+            padding-right: 0;
+            border: none;
+        }
+
+        .markdown.with-toc.toc-hidden > nav a {
+            display: none;
+        }
+
         .markdown.with-toc > main {
             flex: 1;
             min-width: 0;
@@ -584,8 +606,8 @@ function showSandboxedHtml(content) {
     hide();
 }
 
-/// Moves the rendered markdown into <main> and puts a sidebar with the table of contents before it,
-/// for the `&toc` option.
+/// Moves the rendered markdown into <main> and puts a sidebar with the table of contents before it.
+/// The sidebar has a button to hide it; the `&notoc` option keeps this choice in the link.
 function addTableOfContents() {
     const headings = [...document.body.querySelectorAll('h1, h2, h3, h4, h5, h6')];
     if (!headings.length) return;
@@ -594,6 +616,25 @@ function addTableOfContents() {
     main.append(...document.body.childNodes);
 
     const nav = document.createElement('nav');
+
+    const toggle = document.createElement('button');
+    toggle.textContent = '☰';
+    function setHidden(hidden) {
+        document.body.classList.toggle('toc-hidden', hidden);
+        toggle.title = hidden ? 'Show table of contents' : 'Hide table of contents';
+        toggle.setAttribute('aria-expanded', !hidden);
+    }
+    setHidden(hasHashOption('notoc'));
+    toggle.addEventListener('click', () => {
+        const hidden = !document.body.classList.contains('toc-hidden');
+        setHidden(hidden);
+        const url = new URL(location.href);
+        url.hash = url.hash.replace('&notoc', '') + (hidden ? '&notoc' : '');
+        /// Not `location.hash`: a new history entry would make the Back button reload the paste.
+        history.replaceState(null, '', url);
+    });
+    nav.append(toggle);
+
     const top_level = Math.min(...headings.map(heading => +heading.tagName[1]));
     for (const heading of headings) {
         const link = document.createElement('a');
@@ -604,6 +645,9 @@ function addTableOfContents() {
         link.href = location.href;
         link.addEventListener('click', event => {
             event.preventDefault();
+            for (let details = heading.closest('details'); details; details = details.parentElement.closest('details')) {
+                details.open = true;
+            }
             heading.scrollIntoView({ behavior: 'smooth' });
         });
         nav.append(link);
@@ -740,9 +784,7 @@ async function load(fingerprint, hash, type, compressed) {
             await loadMarkdownRenderer();
             document.body.className = 'markdown';
             document.body.innerHTML = marked.parse(content);
-            if (hasHashOption('toc')) {
-                addTableOfContents();
-            }
+            addTableOfContents();
         } else {
             showStatus();
         }
