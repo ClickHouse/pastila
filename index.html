@@ -123,6 +123,71 @@
             height: auto;
         }
 
+        .markdown.with-toc {
+            display: flex;
+            align-items: flex-start;
+            gap: 2em;
+            margin: 0 1em;
+        }
+
+        .markdown.with-toc > nav {
+            position: sticky;
+            top: 0;
+            flex: 0 0 min(18em, 30%);
+            height: 100vh;
+            box-sizing: border-box;
+            overflow-y: auto;
+            padding: 1em 1em 1em 0;
+            border-right: 1px solid rgba(128, 128, 128, 0.4);
+        }
+
+        .markdown.with-toc > nav a {
+            display: block;
+            padding: 0.2em 0;
+            overflow-wrap: anywhere;
+        }
+
+        .markdown.with-toc > nav button {
+            display: block;
+            margin: 0 0 0.5em 0;
+            padding: 0;
+            border: none;
+            background: none;
+            color: inherit;
+            font-size: 1.25em;
+            cursor: pointer;
+        }
+
+        /* More specific than the rules for the shown state, including the ones for narrow screens. */
+        .markdown.with-toc.toc-hidden > nav {
+            flex-basis: auto;
+            padding-right: 0;
+            border: none;
+        }
+
+        .markdown.with-toc.toc-hidden > nav a {
+            display: none;
+        }
+
+        .markdown.with-toc > main {
+            flex: 1;
+            min-width: 0;
+            padding: 1em 0;
+        }
+
+        @media (max-width: 50em) {
+            .markdown.with-toc {
+                display: block;
+            }
+
+            .markdown.with-toc > nav {
+                position: static;
+                height: auto;
+                border-right: none;
+                border-bottom: 1px solid rgba(128, 128, 128, 0.4);
+            }
+        }
+
         .qrcode {
             display: flex;
             align-items: center;
@@ -531,6 +596,33 @@ function hasHashOption(option) {
     return location.hash.substring(1).split('&').slice(1).includes(option);
 }
 
+/// The value of an `&option=value` in the anchor, or undefined.
+function getHashOptionValue(option) {
+    const prefix = option + '=';
+    const found = location.hash.substring(1).split('&').slice(1).find(item => item.startsWith(prefix));
+    if (found === undefined) return undefined;
+    try {
+        return decodeURIComponent(found.slice(prefix.length));
+    } catch (e) {
+        return undefined;
+    }
+}
+
+/// The current URL with the option set in the anchor: `true` for `&option`, a string for `&option=value`,
+/// anything else to remove the option. The key and the other options are kept.
+function urlWithHashOption(option, value) {
+    const [key, ...options] = location.hash.substring(1).split('&');
+    const kept = options.filter(item => item !== option && !item.startsWith(option + '='));
+    if (value === true) {
+        kept.push(option);
+    } else if (typeof value === 'string') {
+        kept.push(`${option}=${encodeURIComponent(value)}`);
+    }
+    const url = new URL(location.href);
+    url.hash = [key, ...kept].join('&');
+    return url;
+}
+
 function showSandboxedHtml(content) {
     const iframe = document.createElement('iframe');
     iframe.title = 'Sandboxed Pastila HTML';
@@ -539,6 +631,66 @@ function showSandboxedHtml(content) {
     iframe.srcdoc = content;
     document.body.replaceChildren(iframe);
     hide();
+}
+
+/// Moves the rendered markdown into <main> and puts a sidebar with the table of contents before it.
+/// The sidebar has a button to hide it; the `&notoc` option keeps this choice in the link,
+/// and the `&section=` option keeps the section that was selected in the sidebar.
+function addTableOfContents() {
+    const headings = [...document.body.querySelectorAll('h1, h2, h3, h4, h5, h6')];
+    if (!headings.length) return;
+
+    const main = document.createElement('main');
+    main.append(...document.body.childNodes);
+
+    const nav = document.createElement('nav');
+
+    const toggle = document.createElement('button');
+    toggle.textContent = '☰';
+    function setHidden(hidden) {
+        document.body.classList.toggle('toc-hidden', hidden);
+        toggle.title = hidden ? 'Show table of contents' : 'Hide table of contents';
+        toggle.setAttribute('aria-expanded', !hidden);
+    }
+    setHidden(hasHashOption('notoc'));
+    toggle.addEventListener('click', () => {
+        const hidden = !document.body.classList.contains('toc-hidden');
+        setHidden(hidden);
+        /// Not `location.hash`: a new history entry would make the Back button reload the paste.
+        history.replaceState(null, '', urlWithHashOption('notoc', hidden));
+    });
+    nav.append(toggle);
+
+    function goTo(heading, behavior) {
+        for (let details = heading.closest('details'); details; details = details.parentElement.closest('details')) {
+            details.open = true;
+        }
+        heading.scrollIntoView({ behavior });
+    }
+
+    const top_level = Math.min(...headings.map(heading => +heading.tagName[1]));
+    for (const heading of headings) {
+        const link = document.createElement('a');
+        link.textContent = heading.textContent;
+        link.style.paddingLeft = `${+heading.tagName[1] - top_level}em`;
+        /// Not `#heading-id`: the anchor holds the encryption key and the options, so the section
+        /// is one more option. Headings from raw HTML can have no id; then the section is not saved.
+        const section = heading.id || null;
+        link.href = urlWithHashOption('section', section);
+        link.addEventListener('click', event => {
+            event.preventDefault();
+            history.replaceState(null, '', urlWithHashOption('section', section));
+            goTo(heading, 'smooth');
+        });
+        nav.append(link);
+    }
+
+    document.body.classList.add('with-toc');
+    document.body.append(nav, main);
+
+    const section = getHashOptionValue('section');
+    const selected = section && headings.find(heading => heading.id === section);
+    if (selected) goTo(selected, 'instant');
 }
 
 /// Asks whether to render the paste or to show it as plain text. Not with confirm(), because browsers
@@ -668,6 +820,7 @@ async function load(fingerprint, hash, type, compressed) {
             await loadMarkdownRenderer();
             document.body.className = 'markdown';
             document.body.innerHTML = marked.parse(content);
+            addTableOfContents();
         } else {
             showStatus();
         }
