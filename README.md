@@ -26,8 +26,11 @@ Features:
   append `&sandbox` to the anchor to render without a confirmation dialog in an opaque-origin sandbox;
   scripts, forms, and top-level navigation are disabled in this mode;
 - you can host a link shortener - just add `.link` to the URL before the `#` anchor and share it;
-- you can view and share Claude Code sessions - just add `.claude.jsonl` to the URL before the `#` anchor;
-  the session (JSONL, one record per line) is rendered like the viewer at https://github.com/ClickHouse/alexeyprompts;
+- you can view Claude Code sessions and Codex sessions exported by the
+  [ClickHouse share skill](https://github.com/ClickHouse/ClickHouse/tree/master/.claude/skills/share).
+  Add `.claude.jsonl` before the `#` anchor to open the [session viewer](https://github.com/ClickHouse/alexeyprompts).
+  The viewer estimates cost per request using standard API rates and assumes 30-minute OpenAI cache writes.
+  It shows `Unavailable` for unpriced models or sessions without usage data.
 - you can host terminal output with colors - just add `.terminal` to the URL before the `#` anchor and share it;
   ANSI/VT100 escape sequences (colors, bold, underline, etc.) are rendered on a black background like a real terminal;
   this also works for logs copied from `less` or `cat -v`, where ESC appears as literal `^[`;

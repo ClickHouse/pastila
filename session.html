@@ -281,7 +281,6 @@ mark.search-hit.current { background: #f88; color: #000; }
 
 let ansiUp = null;
 let transcriptData = null;
-let sessionModel = '';
 let cumulativeMetrics = null;
 let lastScrollMetricsIdx = -1;
 let stickyCurrentIdx = -1;
@@ -298,23 +297,44 @@ const PRICING = {
     haiku:       { input: 1, output: 5, cache_read: 0.10, cache_creation: 1.25 },
 };
 
-function detectPricingTier(model) {
-    if (!model) return 'sonnet';
-    const m = model.toLowerCase();
+// Standard text rates from https://developers.openai.com/api/docs/pricing/
+// and https://developers.openai.com/api/docs/models/<model>. Cache writes
+// assume 30-minute retention. Long-context thresholds apply per request.
+const OPENAI_PRICING = new Map([
+    ['gpt-6.3-astra', { input: 8, output: 40, cache_read: 0.40, cache_creation: 10, long: true }],
+    ['gpt-6.2-astra', { input: 8, output: 40, cache_read: 0.40, cache_creation: 10, long: true }],
+    ['gpt-6.2-sol', { input: 2, output: 10, cache_read: 0.10, cache_creation: 2.50, long: true }],
+    ['gpt-6.1-terra', { input: 1, output: 5, cache_read: 0.05, cache_creation: 1.25, long: true }],
+    ['gpt-6-luna', { input: 0.10, output: 0.50, cache_read: 0.01, cache_creation: 0.125, long: true }],
+    ['gpt-5.5', { input: 5, output: 30, cache_read: 0.50, long: true }],
+    ['gpt-5.4', { input: 2.50, output: 15, cache_read: 0.25, long: true }],
+    ['gpt-5.3-codex', { input: 1.75, output: 14, cache_read: 0.175 }],
+    ['gpt-5.2-codex', { input: 1.75, output: 14, cache_read: 0.175 }],
+    ['gpt-5.1-codex', { input: 1.25, output: 10, cache_read: 0.125 }],
+    ['gpt-5-codex', { input: 1.25, output: 10, cache_read: 0.125 }],
+]);
+
+function pricingForModel(model) {
+    const m = String(model).toLowerCase().replace(/-\d{4}-\d{2}-\d{2}$/, '');
     if (m.includes('opus')) {
         const ver = m.match(/opus-(\d+)-(\d+)/);
-        if (ver && Number(ver[1]) >= 4 && Number(ver[2]) >= 5) return 'opus-4.5+';
-        if (ver) return 'opus-4.0';
-        return 'opus-4.5+';
+        return PRICING[ver && Number(ver[1]) === 4 && Number(ver[2]) < 5 ? 'opus-4.0' : 'opus-4.5+'];
     }
-    if (m.includes('haiku')) return 'haiku';
-    return 'sonnet';
+    if (m.includes('haiku')) return PRICING.haiku;
+    if (m.includes('sonnet')) return PRICING.sonnet;
+    return OPENAI_PRICING.get(m);
 }
 
-function computeCostFromTokens(inTok, outTok, cacheRead, cacheCreate, model) {
-    const p = PRICING[detectPricingTier(model)];
-    return ((Number(inTok) || 0) * p.input + (Number(outTok) || 0) * p.output +
-            (Number(cacheRead) || 0) * p.cache_read + (Number(cacheCreate) || 0) * p.cache_creation) / 1000000;
+// An unpriced request makes the total unknown. Never show a partial sum.
+function addRequestCost(total, msg) {
+    const input = Number(msg.input_tokens), output = Number(msg.output_tokens);
+    const read = Number(msg.cache_read_tokens), write = Number(msg.cache_creation_tokens);
+    if (!input && !output && !read && !write) return total;
+    const p = pricingForModel(msg.model);
+    if (!p || (write && !p.cache_creation)) return NaN;
+    const long = p.long && input + read + write > 272000;
+    const inputCost = input * p.input + read * p.cache_read + write * (p.cache_creation || 0);
+    return (total ?? 0) + (inputCost * (long ? 2 : 1) + output * p.output * (long ? 1.5 : 1)) / 1000000;
 }
 
 /// ---- Formatting helpers ----
@@ -338,6 +358,7 @@ function formatNumber(n) {
 }
 
 function formatCost(c) {
+    if (!Number.isFinite(c)) return 'Unavailable';
     if (c < 0.01) return '$' + c.toFixed(4);
     if (c < 1) return '$' + c.toFixed(3);
     return '$' + c.toFixed(2);
@@ -792,6 +813,7 @@ function buildCumulativeMetrics() {
     if (!transcriptData || !transcriptData.length) { cumulativeMetrics = null; return; }
     cumulativeMetrics = new Array(transcriptData.length);
     let time0 = null;
+    let cost = null;
     let apiMs = 0, inTok = 0, outTok = 0, cacheRead = 0, cacheCreate = 0;
     let userPrompts = 0, assistantMsgs = 0, thoughts = 0, tools = 0, compactions = 0, plans = 0;
     for (let i = 0; i < transcriptData.length; i++) {
@@ -802,6 +824,7 @@ function buildCumulativeMetrics() {
         if (msg.type === 'system' && msg.subtype === 'turn_duration') apiMs += Number(msg.duration_ms) || 0;
         if (msg.type === 'system' && (msg.subtype === 'compact_boundary' || msg.subtype === 'microcompact_boundary')) compactions++;
         if (msg.type === 'assistant') {
+            cost = addRequestCost(cost, msg);
             inTok += Number(msg.input_tokens) || 0;
             outTok += Number(msg.output_tokens) || 0;
             cacheRead += Number(msg.cache_read_tokens) || 0;
@@ -819,12 +842,8 @@ function buildCumulativeMetrics() {
         }
 
         const elapsed = (ts && time0) ? Math.round((ts - time0) / 1000) : 0;
-        cumulativeMetrics[i] = { elapsed, apiMs, inTok, outTok, cacheRead, cacheCreate, userPrompts, assistantMsgs, thoughts, tools, compactions, plans };
+        cumulativeMetrics[i] = { elapsed, apiMs, cost, inTok, outTok, cacheRead, cacheCreate, userPrompts, assistantMsgs, thoughts, tools, compactions, plans };
     }
-}
-
-function computeCumulativeCost(m) {
-    return computeCostFromTokens(m.inTok, m.outTok, m.cacheRead, m.cacheCreate, sessionModel);
 }
 
 function updateScrollMetrics() {
@@ -850,12 +869,11 @@ function updateScrollMetrics() {
 
     const wasHidden = metricsEl.style.display === 'none';
     const m = cumulativeMetrics[lastIdx];
-    const cost = computeCumulativeCost(m);
 
     metricsEl.style.display = 'flex';
     metricsEl.innerHTML =
         `<span>⏱ <span class="val">${formatDuration(m.elapsed)}</span></span>` +
-        `<span class="val">${formatCost(cost)}</span>` +
+        `<span class="val">${formatCost(m.cost)}</span>` +
         `<span>↓<span class="val">${formatNumber(m.inTok)}</span> ↑<span class="val">${formatNumber(m.outTok)}</span> ⇊<span class="val">${formatNumber(m.cacheRead)}</span> ⇈<span class="val">${formatNumber(m.cacheCreate)}</span></span>` +
         `<span>User <span class="val">${m.userPrompts}</span></span>` +
         `<span>Agent <span class="val">${m.assistantMsgs}</span></span>` +
@@ -1030,7 +1048,7 @@ function normalizeRecord(r) {
         sid: r.sessionId || '',
         type: r.type || '',
         ts: r.timestamp || '',
-        model: msg.model || '',
+        model: typeof msg.model === 'string' ? msg.model : '',
         content: contentStr,
         input_tokens: usage.input_tokens || 0,
         output_tokens: usage.output_tokens || 0,
@@ -1056,7 +1074,9 @@ function metaItem(label, val, titleAttr) {
 }
 
 function computeMeta(data) {
-    let started = null, ended = null, model = '', gitBranch = '', cwd = '', sid = '';
+    const models = new Set();
+    let cost = null;
+    let started = null, ended = null, gitBranch = '', cwd = '', sid = '';
     let inTok = 0, outTok = 0, cacheRead = 0, cacheCreate = 0, apiMs = 0;
     let summary = '', firstUser = '';
     for (const m of data) {
@@ -1069,7 +1089,8 @@ function computeMeta(data) {
             outTok += Number(m.output_tokens) || 0;
             cacheRead += Number(m.cache_read_tokens) || 0;
             cacheCreate += Number(m.cache_creation_tokens) || 0;
-            if (!model && m.model && m.model !== '<synthetic>') model = m.model;
+            cost = addRequestCost(cost, m);
+            if (m.model && m.model !== '<synthetic>') models.add(shortModel(m.model));
         }
         if (m.type === 'system' && m.subtype === 'turn_duration') apiMs += Number(m.duration_ms) || 0;
         if (!gitBranch && m.git_branch) gitBranch = m.git_branch;
@@ -1090,7 +1111,6 @@ function computeMeta(data) {
         const e = new Date(String(ended).replace(' ', 'T'));
         if (!isNaN(s) && !isNaN(e)) durationSec = Math.round((e - s) / 1000);
     }
-    const cost = computeCostFromTokens(inTok, outTok, cacheRead, cacheCreate, model);
     const title = (summary || firstUser || 'Claude session').replace(/\s+/g, ' ').slice(0, 100);
     const project = cwd ? cwd.split('/').filter(Boolean).pop() : '';
 
@@ -1100,19 +1120,18 @@ function computeMeta(data) {
     if (started) parts.push(metaItem('Started', formatTime(started)));
     if (durationSec) parts.push(metaItem('Duration', formatDuration(durationSec)));
     if (apiMs) parts.push(metaItem('API time', formatMs(apiMs)));
-    if (model) parts.push(metaItem('Model', shortModel(model)));
-    parts.push(metaItem('Cost', formatCost(cost)));
+    if (models.size) parts.push(metaItem('Model', [...models].join(', ')));
+    parts.push(metaItem('Estimated cost', formatCost(cost), 'Standard API rates. Actual charges may vary.'));
     parts.push(`<span title="Input / Output / Cache read / Cache create tokens"><span class="val">↓${formatNumber(inTok)} ↑${formatNumber(outTok)} ⇊${formatNumber(cacheRead)} ⇈${formatNumber(cacheCreate)}</span></span>`);
     if (gitBranch) parts.push(metaItem('Branch', gitBranch));
 
-    return { model, html: parts.join(''), title };
+    return { html: parts.join(''), title };
 }
 
 function renderClaudeSession(content) {
     const records = parseClaudeRecords(content);
     transcriptData = records.map(normalizeRecord);
     const meta = computeMeta(transcriptData);
-    sessionModel = meta.model;
     if (meta.title) {
         document.title = meta.title;
         // Reflect the title on the opener's tab (this page runs inside its iframe).
